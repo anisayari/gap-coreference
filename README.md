@@ -81,5 +81,12 @@ rule. Only the first row for a repeated ID is used. A zero feminine F1 with
 a positive masculine F1 gives a ratio of 0.00. An absent group or a zero
 masculine F1 yields `-`.
 
+The scorer checks the gold header and finds columns by name, so reordering
+the columns preserves the labels. Every gold row needs all eleven fields.
+By default, the scorer warns about unknown prediction IDs and ignores them.
+Add `--strict` to require one complete prediction for every gold ID. This
+mode rejects duplicate IDs, missing or extra IDs and invalid prediction
+labels before printing scores. A rejected file gives exit status 2.
+
 ## Contact
 To contact us, please use gap-coreference@google.com

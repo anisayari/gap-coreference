@@ -99,12 +99,13 @@ class Scores(object):
     return numerator / denominator if denominator else 0.0
 
 
-def read_annotations(filename, is_gold):
+def read_annotations(filename, is_gold, *, strict=False):
   """Reads coreference annotations for the examples in the given file.
 
   Args:
     filename: Path to .tsv file to read.
     is_gold: Whether or not we are reading the gold annotations.
+    strict: Reject duplicate IDs and invalid prediction labels.
 
   Returns:
     A dict mapping example ID strings to their Annotation representation. If
@@ -117,26 +118,30 @@ def read_annotations(filename, is_gold):
     elif value and value.lower() == 'false':
       return False
     else:
-      if is_gold:
-        raise ValueError('Invalid gold label on line {}'.format(reader.line_num))
+      if is_gold or strict:
+        source = 'gold' if is_gold else 'system'
+        raise ValueError('Invalid {} label on line {}'.format(source, reader.line_num))
       print('Unexpected label!', value)
       return None
 
-  fieldnames = GOLD_FIELDNAMES if is_gold else SYSTEM_FIELDNAMES
-
   annotations = defaultdict(Annotation)
   with open(filename, encoding='utf-8-sig', newline='') as f:
-    reader = csv.DictReader(f, fieldnames=fieldnames, delimiter='\t')
-
-    # Skip the header line in the gold data
+    reader = csv.DictReader(f, fieldnames=None if is_gold else SYSTEM_FIELDNAMES,
+                            delimiter='\t', strict=strict and not is_gold)
     if is_gold:
-      next(reader, None)
+      # Use column names to avoid swapping labels when a TSV was reordered.
+      if sorted(reader.fieldnames or []) != sorted(GOLD_FIELDNAMES):
+        raise ValueError('Invalid gold header. Expected columns: {}'.format(
+            ', '.join(GOLD_FIELDNAMES)))
 
     for row in reader:
       example_id = row['ID']
-      if not example_id or None in row:
+      if (not example_id or not example_id.strip() or None in row or
+          ((is_gold or strict) and None in row.values())):
         raise ValueError('Invalid annotation on line {}'.format(reader.line_num))
       if example_id in annotations:
+        if strict:
+          raise ValueError('Duplicate ID on line {}'.format(reader.line_num))
         print('Multiple annotations for', example_id)
         continue
 
@@ -231,23 +236,33 @@ def make_scorecard(scores):
   return '\n'.join(scorecard)
 
 
-def run_scorer(gold_tsv, system_tsv):
+def run_scorer(gold_tsv, system_tsv, *, strict=False):
   """Run the scorer.
 
   Args:
     gold_tsv: Gold annotations to score against.
     system_tsv: System output to score.
+    strict: Require one well-formed prediction per gold ID and no unrelated IDs.
 
   Returns:
     A string, the scorecard.
   """
-  gold_annotations = read_annotations(gold_tsv, is_gold=True)
+  gold_annotations = read_annotations(gold_tsv, is_gold=True, strict=strict)
   if not gold_annotations:
     raise ValueError('No gold annotations read!')
 
-  system_annotations = read_annotations(system_tsv, is_gold=False)
+  system_annotations = read_annotations(system_tsv, is_gold=False, strict=strict)
   if not system_annotations:
     raise ValueError('No system annotations read!')
+
+  unknown = len(system_annotations.keys() - gold_annotations.keys())
+  if strict:
+    missing = len(gold_annotations.keys() - system_annotations.keys())
+    if missing or unknown:
+      raise ValueError('Prediction IDs do not match gold: {} missing, {} unknown'.format(
+          missing, unknown))
+  elif unknown:
+    print('Ignoring {} unknown prediction ID(s).'.format(unknown))
 
   scores = calculate_scores(gold_annotations, system_annotations)
   return make_scorecard(scores)
@@ -259,7 +274,7 @@ def main(args):
   Args:
     args: argparse namespace containing gold_tsv and system_tsv.
   """
-  scorecard = run_scorer(args.gold_tsv, args.system_tsv)
+  scorecard = run_scorer(args.gold_tsv, args.system_tsv, strict=getattr(args, 'strict', False))
   print(scorecard)
 
 
@@ -269,13 +284,15 @@ if __name__ == '__main__':
       '--gold_tsv',
       dest='gold_tsv',
       required=True,
-      help='Path to the gold .tsv to score against. First line should contain'
-      ' header information and is ignored.')
+      help='Path to the gold .tsv to score against. Requires the GAP column names.')
   parser.add_argument(
       '--system_tsv',
       dest='system_tsv',
       required=True,
       help='Path to the system .tsv to score. All lines are read.')
+  parser.add_argument(
+      '--strict', action='store_true',
+      help='Reject duplicates, malformed predictions, and missing or unknown IDs.')
   try:
     main(parser.parse_args())
   except (OSError, ValueError, csv.Error) as error:
