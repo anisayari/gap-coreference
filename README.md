@@ -65,5 +65,21 @@ Task Setting      | M    | F    |  B     | O
 
 where the metrics are F1 score on **M**asculine and **F**eminine examples, **O**verall, and a **B**ias factor calculated as **F** / **M**.
 
+## Running the scorer
+
+Use Python 3 and a UTF-8 TSV file with **no header**. Each row has the example
+ID, the A prediction, then the B prediction, separated by tabs. Both predictions
+are case-insensitive `TRUE` or `FALSE`. Keep the gold file's header intact.
+
+```sh
+python3 gap_scorer.py --gold_tsv gap-validation.tsv --system_tsv predictions.tsv
+python3 -m unittest -v
+```
+
+A missing prediction counts as a false negative under the original scoring
+rule. Only the first row for a repeated ID is used. A zero feminine F1 with
+a positive masculine F1 gives a ratio of 0.00. An absent group or a zero
+masculine F1 yields `-`.
+
 ## Contact
 To contact us, please use gap-coreference@google.com

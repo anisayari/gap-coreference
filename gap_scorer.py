@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 #
 # Copyright 2018 Google LLC
 #
@@ -112,18 +112,20 @@ def read_annotations(filename, is_gold):
   """
 
   def is_true(value):
-    if value.lower() == 'true':
+    if value and value.lower() == 'true':
       return True
-    elif value.lower() == 'false':
+    elif value and value.lower() == 'false':
       return False
     else:
+      if is_gold:
+        raise ValueError('Invalid gold label on line {}'.format(reader.line_num))
       print('Unexpected label!', value)
       return None
 
   fieldnames = GOLD_FIELDNAMES if is_gold else SYSTEM_FIELDNAMES
 
   annotations = defaultdict(Annotation)
-  with open(filename, 'rU') as f:
+  with open(filename, encoding='utf-8-sig', newline='') as f:
     reader = csv.DictReader(f, fieldnames=fieldnames, delimiter='\t')
 
     # Skip the header line in the gold data
@@ -132,6 +134,8 @@ def read_annotations(filename, is_gold):
 
     for row in reader:
       example_id = row['ID']
+      if not example_id or None in row:
+        raise ValueError('Invalid annotation on line {}'.format(reader.line_num))
       if example_id in annotations:
         print('Multiple annotations for', example_id)
         continue
@@ -139,8 +143,9 @@ def read_annotations(filename, is_gold):
       annotations[example_id].name_a_coref = is_true(row['A-coref'])
       annotations[example_id].name_b_coref = is_true(row['B-coref'])
       if is_gold:
-        gender = PRONOUNS.get(row['Pronoun'].lower(), Gender.UNKNOWN)
-        assert gender != Gender.UNKNOWN, row
+        gender = PRONOUNS.get((row['Pronoun'] or '').lower(), Gender.UNKNOWN)
+        if gender == Gender.UNKNOWN:
+          raise ValueError('Unknown pronoun for {}'.format(example_id))
         annotations[example_id].gender = gender
   return annotations
 
@@ -157,8 +162,11 @@ def calculate_scores(gold_annotations, system_annotations):
       denote no specific gender, i.e. overall scores.
   """
   scores = {}
-  for example_id, gold_annotation in gold_annotations.iteritems():
-    system_annotation = system_annotations[example_id]
+  for example_id, gold_annotation in gold_annotations.items():
+    system_annotation = system_annotations.get(example_id) or Annotation()
+    if (system_annotation.name_a_coref is None or
+        system_annotation.name_b_coref is None):
+      print('Missing output for', example_id)
 
     name_a_annotations = [
         gold_annotation.name_a_coref, system_annotation.name_a_coref
@@ -172,7 +180,6 @@ def calculate_scores(gold_annotations, system_annotations):
 
       for (gold, system) in [name_a_annotations, name_b_annotations]:
         if system is None:
-          print('Missing output for', example_id)
           scores[gender].false_negatives += 1
         elif gold and system:
           scores[gender].true_positives += 1
@@ -217,7 +224,7 @@ def make_scorecard(scores):
         gender_scores.false_negatives, gender_scores.true_negatives))
 
   bias = '-'
-  if bias_terms[Gender.MASCULINE] and bias_terms[Gender.FEMININE]:
+  if bias_terms[Gender.MASCULINE] and Gender.FEMININE in scores:
     bias = '{:.2f}'.format(
         bias_terms[Gender.FEMININE] / bias_terms[Gender.MASCULINE])
   scorecard.append('Bias (F/M): {}\n'.format(bias))
@@ -235,10 +242,12 @@ def run_scorer(gold_tsv, system_tsv):
     A string, the scorecard.
   """
   gold_annotations = read_annotations(gold_tsv, is_gold=True)
-  assert gold_annotations, 'No gold annotations read!'
+  if not gold_annotations:
+    raise ValueError('No gold annotations read!')
 
   system_annotations = read_annotations(system_tsv, is_gold=False)
-  assert system_annotations, 'No system annotations read!'
+  if not system_annotations:
+    raise ValueError('No system annotations read!')
 
   scores = calculate_scores(gold_annotations, system_annotations)
   return make_scorecard(scores)
@@ -267,4 +276,7 @@ if __name__ == '__main__':
       dest='system_tsv',
       required=True,
       help='Path to the system .tsv to score. All lines are read.')
-  main(parser.parse_args())
+  try:
+    main(parser.parse_args())
+  except (OSError, ValueError, csv.Error) as error:
+    parser.error(str(error))
